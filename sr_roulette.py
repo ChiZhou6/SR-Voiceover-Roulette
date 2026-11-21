@@ -878,6 +878,32 @@ def scan_sound_files() -> list[tuple[str, Path]]:
     return out
 
 
+def off_wheel_names(scfg) -> list[str]:
+    """磁盘上扫得到、但**哪套轮盘都没用到**的音效键。
+
+    给「重新扫描 sounds 目录」收尾用：轮盘是"从目录里挑出来的一部分"，
+    新丢进来的文件不会自动上盘，不说明白的话用户只看到按钮像没反应。
+    勾了「全局通用」并绑了键的音效，即使不在轮盘上也正在用，不算"没上盘"。
+    """
+    try:
+        found = [key for key, _p in scan_sound_files()]
+    except Exception as exc:
+        _log(f"[sound] 统计未上盘音效失败: {exc}")
+        return []
+    used: set[str] = set()
+    try:
+        used.update(scfg.order or [])
+        used.update(scfg.global_names())
+    except Exception as exc:
+        _log(f"[sound] 读取已用音效失败: {exc}")
+    for w in getattr(scfg, "wheels", []) or []:
+        try:
+            used.update(w.order or [])
+        except Exception:
+            continue
+    return [k for k in found if k not in used]
+
+
 
 def _log(msg: str) -> None:
     """windowed 模式没有控制台，直接 print 会抛异常，统一走这里。
@@ -6028,10 +6054,35 @@ def main() -> int:
     act_reload = QAction("重新扫描 sounds 目录", menu)
 
     def do_reload() -> None:
+        """按磁盘重扫：撤掉已删的、重解留下的，然后**把界面也刷一遍**。
+
+        以前的版本到这里就结束了，结果：
+        - 已开着的设置窗口是打开那一刻扫的，新丢进去的文件在音效库里看不见，
+          用户只能关窗重开，感觉像是"必须重启程序"；
+        - 轮盘只放"挑出来的那部分"，新文件本来就不会自动上盘，界面又没提示，
+          于是整件事看起来就是"点了没反应"。
+        """
         bank.reload()
         audio.load()
+        scfg.save()          # 顺手把清理过的顺序落盘，别让已删的条目留在 json 里
         act_count.setText(f"已加载音效：{len(audio)} 个（上限 {MAX_SLOTS}）")
-        hint_toast.show_hint(f"已重新载入 {len(audio)} 个音效")
+
+        # 已打开的设置窗口：音效库、轮盘库、预览一起刷新
+        win = _settings_holder.get("win")
+        if win is not None and hasattr(win, "on_wheel_switched"):
+            try:
+                win.on_wheel_switched()
+            except Exception as exc:
+                _log(f"[settings] 重新扫描后刷新窗口失败: {exc}")
+
+        pending = off_wheel_names(scfg)
+        if pending:
+            hint_toast.show_hint(
+                f"已重新载入 {len(audio)} 个音效，另有 {len(pending)} 个还没上轮盘",
+                "info", 4200)
+        else:
+            hint_toast.show_hint(f"已重新载入 {len(audio)} 个音效")
+        _log(f"[sound] 重新扫描：载入 {len(audio)} 个，未上盘 {len(pending)} 个")
 
     act_reload.triggered.connect(do_reload)
     menu.addAction(act_reload)
