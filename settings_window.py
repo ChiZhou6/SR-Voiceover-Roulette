@@ -2999,6 +2999,7 @@ class HotkeyPage(QWidget):
         self.key_switch.key_changed.connect(lambda _v: self._push())
         self.hold.valueChanged.connect(self._push)
         self.tap.currentIndexChanged.connect(self._push)
+        self.chk_preselect.toggled.connect(self._push)
         self.chk_autosettings.toggled.connect(self._push)
         self.chk_autostart.toggled.connect(self._on_autostart)
         self.refresh_conflicts()
