@@ -264,6 +264,8 @@ class _EngineStub:
 
     play = sr.AudioEngine.play
     _remember_last = sr.AudioEngine._remember_last
+    _auto_mic_delay = sr.AudioEngine._auto_mic_delay
+    fmt = SimpleNamespace(sampleRate=lambda: 48000)
 
 
 def make_engine(stop_prev, entry=None):
@@ -283,7 +285,7 @@ def make_engine(stop_prev, entry=None):
     def setting_of_slot(idx):
         return st
 
-    def stop_slot(idx, fade_ms=12.0):
+    def stop_slot(idx, fade_ms=12.0, release_mic=True):
         eng.calls.append(("stop", idx))
         return 1
 

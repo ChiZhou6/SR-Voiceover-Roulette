@@ -90,12 +90,13 @@ def all_text(sec):
 
 t1 = all_text(page.sections[0])
 check("缪缪缪尔赛思" not in t1, "安全声明里没有混进作者名")
-check("不联网、不注入、不模拟按键" in t1, "安全声明写明了不联网/不注入/不模拟按键")
+check("不联网、不注入" in t1 and "自动开麦" in t1 and "默认关闭" in t1,
+      "安全声明写明不联网/不注入，并交代了可选的自动开麦会模拟按键")
 check("HKEY_CURRENT_USER" in t1, "安全声明如实交代了注册表那一项")
 check("sr_roulette.log" in t1, "安全声明列了日志文件")
 check("它做了什么（可自行核对）" in t1, "有「它做了什么」小节")
-check("Raw Input" in t1 and "不拦截、不屏蔽、不转发、不模拟" in t1,
-      "写清了只读按键、不拦截不模拟")
+check("Raw Input" in t1 and "不拦截、不屏蔽、不转发" in t1,
+      "写清了只读按键、不拦截不转发，并注明自动开麦是唯一例外")
 check("不写系统目录" in t1 and "不装驱动" in t1, "写清了不写系统目录/不装驱动")
 check("它写了哪些文件（可自行核对）" in t1, "文件小节标题正确")
 check("必要提醒" in t1, "有「必要提醒」小节")

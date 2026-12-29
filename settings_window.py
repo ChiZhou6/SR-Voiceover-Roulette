@@ -3767,6 +3767,56 @@ class MicPage(QWidget):
         lay2.addWidget(_row("缓冲余量", self.latency, "越大越抗卡顿，但更延迟"))
         root.addWidget(card2)
 
+        # ---- 自动开麦（v0.9.4）----
+        card_am, lay_am = _card("自动开麦（游戏语音）")
+        self.chk_automic = QCheckBox("播声音时自动按游戏的开麦键")
+        self.chk_automic.setChecked(bool(cfg.get("auto_mic_enabled", False)))
+        self.chk_automic.setToolTip(
+            "默认关。开启后程序会模拟按下/松开你下面设置的那个开麦键：\n"
+            "触发音效时先按住开麦（等「提前量」让游戏打开麦克风），\n"
+            "播完再按住「尾部保持」一下才松开。\n"
+            "⚠ 这是模拟按键，部分游戏的反作弊可能判定为宏，请自行斟酌。"
+        )
+        lay_am.addWidget(self.chk_automic)
+
+        self.cmb_am_mode = QComboBox()
+        self.cmb_am_mode.addItem("按住说话（按住才开麦，松手关）", "hold")
+        self.cmb_am_mode.addItem("按一下开、再按一下关（切换式）", "toggle")
+        self.cmb_am_mode.addItem("始终开麦（不用按键，不需要自动）", "always")
+        _mi = self.cmb_am_mode.findData(str(cfg.get("auto_mic_mode", "hold") or "hold"))
+        self.cmb_am_mode.setCurrentIndex(max(0, _mi))
+        lay_am.addWidget(_row("开麦方式", self.cmb_am_mode, "和你在游戏里开麦的方式一致"))
+
+        self.key_am = KeyBox(str(cfg.get("auto_mic_key", "") or ""), 132)
+        self.key_am.setToolTip("游戏里那个语音键（单个键盘键，比如 T / V）")
+        lay_am.addWidget(_row("开麦键", self.key_am, "单个键盘键，比如 T"))
+
+        self.am_pre = WheelPage._slider(
+            int(float(cfg.get("auto_mic_pre_ms", 120))), 0, 500, " ms"
+        )
+        lay_am.addWidget(_row("提前量", self.am_pre, "先按住开麦键，等这么久再出声"))
+        self.am_tail = WheelPage._slider(
+            int(float(cfg.get("auto_mic_tail_ms", 200))), 0, 1500, " ms"
+        )
+        lay_am.addWidget(_row("尾部保持", self.am_tail, "播完再按住这么久才松开"))
+
+        self.chk_am_prepress = QCheckBox("呼出轮盘时就提前按住开麦键（低延迟，环境音也会提前传出去）")
+        self.chk_am_prepress.setChecked(bool(cfg.get("auto_mic_prepress", False)))
+        self.chk_am_prepress.setToolTip(
+            "仅「按住说话」模式有效。\n"
+            "长按呼出键弹出轮盘的那一刻先把开麦键按住，选完松手出声时就不用再等提前量。\n"
+            "代价：轮盘开着的那段时间游戏已经在收环境音。默认关。"
+        )
+        lay_am.addWidget(self.chk_am_prepress)
+
+        hint_am = _WrapLabel(
+            "开麦键别和音效/轮盘热键用同一个键（程序会把自动按下的键当作没按，免得误触）。\n"
+            "「始终开麦」只要把音效送进游戏语音就行，不用勾这里。"
+        )
+        hint_am.setObjectName("Hint")
+        lay_am.addWidget(hint_am)
+        root.addWidget(card_am)
+
         # ---- 说话测试 ----
         card3, lay3 = _card("说话测试")
         h = _WrapLabel(
@@ -3820,9 +3870,14 @@ class MicPage(QWidget):
         self.cmb_cable.currentIndexChanged.connect(self._on_device_changed)
         self.btn_refresh.clicked.connect(self.refresh_devices)
         self.btn_test.clicked.connect(self._toggle_test)
-        for w in (self.snd_gain, self.mic_gain, self.mon_gain, self.latency):
+        for w in (self.snd_gain, self.mic_gain, self.mon_gain, self.latency,
+                  self.am_pre, self.am_tail):
             w.slider.valueChanged.connect(self._push)
-
+        self.chk_automic.toggled.connect(self._on_automic_toggled)
+        self.cmb_am_mode.currentIndexChanged.connect(self._push)
+        self.key_am.key_changed.connect(lambda _v: self._push())
+        self.chk_am_prepress.toggled.connect(self._push)
+        self._sync_automic()
         self.refresh_devices()
 
     # ---- 设备 ----
@@ -3960,6 +4015,33 @@ class MicPage(QWidget):
         # 平方一下更好看：小声也看得出来在动，大声才顶到满
         self.meter.setValue(int(min(1.0, lv * 3.0) ** 0.6 * 100))
 
+    # ---- 自动开麦（v0.9.4）----
+    def _sync_automic(self) -> None:
+        """没勾「自动开麦」时下面那些控件灰着，免得看不懂为什么改了没效果。"""
+        on = bool(self.chk_automic.isChecked())
+        for w in (self.cmb_am_mode, self.key_am, self.am_pre, self.am_tail,
+                  self.chk_am_prepress):
+            w.setEnabled(on)
+
+    def _on_automic_toggled(self, on: bool) -> None:
+        """勾上自动开麦之前先弹窗：这是模拟按键，部分游戏可能判定为宏。"""
+        if on:
+            ret = QMessageBox.warning(
+                self, "自动开麦",
+                "自动开麦会模拟按下/松开你在游戏里设置的开麦键。\n\n"
+                "部分游戏的反作弊系统可能把模拟按键判定为宏，存在被处罚的风险。\n"
+                "请确认你了解这一点再开启。\n\n"
+                "（默认关闭；「始终开麦」模式不需要打开它。）",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
+            )
+            if ret != QMessageBox.Yes:
+                self.chk_automic.blockSignals(True)
+                self.chk_automic.setChecked(False)
+                self.chk_automic.blockSignals(False)
+                self._sync_automic()
+                return
+        self._push()
+
     # ---- 写回配置 ----
     def _push(self) -> None:
         self.cfg["mic_enabled"] = bool(self.chk_enable.isChecked())
@@ -3970,6 +4052,13 @@ class MicPage(QWidget):
         self.cfg["mic_gain"] = self.mic_gain.slider.value() / 100.0
         self.cfg["volume"] = self.mon_gain.slider.value() / 100.0
         self.cfg["mic_latency_ms"] = int(self.latency.slider.value())
+        self.cfg["auto_mic_enabled"] = bool(self.chk_automic.isChecked())
+        self.cfg["auto_mic_mode"] = str(self.cmb_am_mode.currentData() or "hold")
+        self.cfg["auto_mic_key"] = self.key_am.key_name
+        self.cfg["auto_mic_pre_ms"] = int(self.am_pre.slider.value())
+        self.cfg["auto_mic_tail_ms"] = int(self.am_tail.slider.value())
+        self.cfg["auto_mic_prepress"] = bool(self.chk_am_prepress.isChecked())
+        self._sync_automic()
         self._refresh_status()
         self.changed.emit()
 
@@ -4094,13 +4183,15 @@ class HelpPage(QWidget):
         s1 = self._new_section("一、安全声明")
         s1.para(
             "该软件仅供娱乐，它的功能实现是通过读你的按键、播放你放进去的音效、"
-            "最后把声音送到声卡。该软件不联网、不注入、不模拟按键，安全性请使用者"
-            "自行判断，如若因滥用而发生封号事件，与软件作者无关。"
+            "最后把声音送到声卡。该软件不联网、不注入；除默认关闭、需手动开启的"
+            "「自动开麦」会模拟你指定的那一个开麦键外，不模拟任何按键。"
+            "安全性请使用者自行判断，如若因滥用而发生封号事件，与软件作者无关。"
         )
         s1.para("它做了什么（可自行核对）", "head")
         s1.para(
             "· 收按键：用 Windows 官方的 Raw Input 接口 + 系统按键状态轮询。\n"
-            "  只读，不拦截、不屏蔽、不转发、不模拟 —— 游戏收到的输入和没装它时完全一样。\n"
+            "  只读，不拦截、不屏蔽、不转发 —— 游戏收到的输入和没装它时完全一样。\n"
+            "  唯一例外：可选且默认关闭的「自动开麦」，开启后只模拟你指定的那一个开麦键。\n"
             "· 放声音：只读本文件夹 sounds 里的音频和 config.json / sounds.json，"
             "在本机解码、混音、送到声卡。\n"
             "· 送语音（可选）：开「把音效送进游戏语音」后，麦克风音频只在内存里实时混合，用完即丢。\n"
@@ -4583,6 +4674,16 @@ class HelpPage(QWidget):
                 "· Windows 的通知音：设置 → 系统 → 通知 → 找到对应程序 → 关掉「播放声音」\n"
                 "· 耳机 / USB 声卡插拔时系统自己的设备音（换接口、线松了都会响）\n"
                 "想确认是不是本程序：把托盘图标右键退出，还响就是别人的。",
+            ),
+            (
+                "Q22 自动开麦是什么？开了会被封号吗？",
+                "「麦克风」页的「自动开麦」：播声音时自动帮你按下/松开游戏的开麦键"
+                "（比如长按 T），不用自己一边按开麦一边按音效。默认关闭，勾上时会先弹窗提醒。\n"
+                "它是用 Windows 的 SendInput 模拟你指定的那一个键盘键——这是本程序唯一"
+                "模拟按键的地方。部分游戏的反作弊系统可能把模拟按键判定为宏，存在被处罚的"
+                "风险，开不开请自己斟酌。\n"
+                "「始终开麦」的游戏不用开它；按键开麦就选「按住说话」或「切换式」，"
+                "提前量和尾部保持按手感调。",
             ),
         ]
         for q, a in faq:

@@ -83,6 +83,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 import numpy as np
+from auto_mic import AutoMic
 from gamepad_input import BUTTON_LABELS, GamepadInput
 from PySide6.QtCore import (
     QAbstractNativeEventFilter,
@@ -994,6 +995,17 @@ DEFAULT_CONFIG = {
     "cable_effect_gain": 1.0,  # 音效送给对方多响
     "monitor_enabled": True,  # 音效是否也从自己耳机里放出来
     "mic_latency_ms": 60,     # 麦克风缓冲留多少余量，太小吃时钟漂移、太大手慢
+    # ---- 自动开麦（v0.9.4）----
+    # 播声音时自动按住/切换游戏的开麦键（比如长按 T 说话）。
+    # 默认关：开启后会模拟按键，部分游戏的反作弊可能判为宏，打开时设置页会弹窗提醒。
+    "auto_mic_enabled": False,
+    # 开麦方式：hold = 按住说话（长按） / toggle = 按一下开、再按一下关
+    #           always = 始终开麦（不用按键，程序什么都不模拟）
+    "auto_mic_mode": "hold",
+    "auto_mic_key": "",        # 游戏里的开麦键，单个键盘键（比如 t）
+    "auto_mic_pre_ms": 120,    # 提前量：先按住开麦键，等这么久再出声（游戏启麦有延迟）
+    "auto_mic_tail_ms": 200,   # 尾部保持：声音播完后再按住这么久才松
+    "auto_mic_prepress": False,  # 呼出轮盘时就提前按住（仅 hold 模式；能省掉提前量）
 }
 
 # 老版本没有这些手感参数，混用会让"手感差"的问题继续存在，所以只继承用户真正在意的项
@@ -2423,6 +2435,8 @@ class AudioEngine(QObject):
         self._mic_err_logged = ""          # 采集中途断开只记一次日志
         self._last_problem = ""            # 上次通知过用户的故障，避免反复弹窗
         self._struct_sig: tuple | None = None
+        # 自动开麦（v0.9.4）：由主程序接上 AutoMic；None = 没启用
+        self.auto_mic = None
         self.clips: list[np.ndarray] = []
         # 全局通用的音效：勾了「全局通用」但不在当前轮盘上的，波形追加在
         # clips 末尾（下标从 len(bank) 起），这样切换轮盘后快捷键照样能响。
@@ -2955,7 +2969,7 @@ class AudioEngine(QObject):
         # 默认不掐（叠加），勾了才走这里。守住 12ms —— 这不是"停止"，
         # 是给下一声腾地方，淡太长会和新的叠成一片糊音。
         if st is not None and getattr(st, "stop_prev", False):
-            self.stop_slot(idx, 12.0)
+            self.stop_slot(idx, 12.0, release_mic=False)
 
         # 组合条目：不走普通音效那套连击变调，直接进组合排程
         entry = self.bank.entry_at(idx)
@@ -3028,11 +3042,48 @@ class AudioEngine(QObject):
         if DEBUG and (abs(semitones) >= 0.05 or abs(speed) >= 0.01):
             _log(f"[play] {idx} 变调 {semitones:+.1f} 半音 / 速度 {speed * 100:+.0f}%")
         self._remember_last(idx)
+        # 自动开麦：先按麦，再按提前量把起播推后一点（见 _auto_mic_delay）
+        pre_frames = self._auto_mic_delay(
+            len(clip) / float(max(1, self.fmt.sampleRate()))
+        )
         # 每个出口都要触发一次（波形是同一个，进度各走各的）
         ok = False
         for mix in self._active_mixers():
-            ok = mix.trigger(clip, gain, token=token, slot=idx) or ok
+            ok = mix.trigger(clip, gain, delay=pre_frames, token=token, slot=idx) or ok
         return ok
+
+    # ---- 自动开麦（v0.9.4）----
+    def _auto_mic_delay(self, dur_s: float) -> int:
+        """告诉自动开麦"要播这么长的声音"，拿回要先延迟多少帧再起播。
+
+        延迟用混音器自带的 delay（和组合排程同一个机制）：不阻塞、不改任何
+        播放时序，只是让声音晚 pre_ms 出来，等游戏把麦克风真正打开。
+        """
+        am = getattr(self, "auto_mic", None)
+        if am is None:
+            return 0
+        try:
+            ms = float(am.before_play(max(0.0, float(dur_s))))
+        except Exception as exc:
+            _log(f"[voice] 自动开麦处理失败: {exc}")
+            return 0
+        if ms <= 0:
+            return 0
+        try:
+            rate = int(self.fmt.sampleRate())
+        except Exception:
+            rate = 48000
+        return max(0, int(round(ms * rate / 1000.0)))
+
+    def _auto_mic_stop(self) -> None:
+        """声音被停止时叫自动开麦立刻松手（没在按住就什么也不做）。"""
+        am = getattr(self, "auto_mic", None)
+        if am is None:
+            return
+        try:
+            am.stop_now()
+        except Exception as exc:
+            _log(f"[voice] 自动开麦松开失败: {exc}")
 
     def _remember_last(self, idx: int) -> None:
         """记下"这套轮盘最后放的是哪个音效"。
@@ -3275,6 +3326,13 @@ class AudioEngine(QObject):
                 vol = 1.0
 
         max_voices = int(getattr(cdef, "max_voices", 0))
+        # 自动开麦：整条组合从第一声起到最后一声结束有多长
+        total_frames = 0
+        for i, d in plan:
+            c = clips.get(i)
+            if c is not None:
+                total_frames = max(total_frames, int(d) + len(c))
+        pre_frames = self._auto_mic_delay(total_frames / float(max(1, rate)))
         ok = False
         for i, delay in plan:
             clip = clips.get(i)
@@ -3283,7 +3341,7 @@ class AudioEngine(QObject):
                 continue          # 文件不在：这一项静音，其他项照常
             gain = vol * max(0.0, float(it.gain))
             for mix in self._active_mixers():
-                ok = mix.trigger(clip, gain, delay,
+                ok = mix.trigger(clip, gain, delay + pre_frames,
                                  group=cdef.cid, max_voices=max_voices,
                                  token=token, slot=slot) or ok
         if DEBUG:
@@ -3483,6 +3541,7 @@ class AudioEngine(QObject):
         fade = self._stop_fade_ms()
         for mix in self._mixers_all():
             mix.stop_all(fade)
+        self._auto_mic_stop()
 
     def _stop_fade_ms(self) -> float:
         """停止时该淡多久（毫秒）。
@@ -3510,19 +3569,25 @@ class AudioEngine(QObject):
         fade = self._stop_fade_ms()
         for mix in self._mixers_all():
             mix.stop_token(token, fade)
+        self._auto_mic_stop()
 
-    def stop_slot(self, idx: int, fade_ms: float | None = None) -> int:
+    def stop_slot(self, idx: int, fade_ms: float | None = None,
+                  release_mic: bool = True) -> int:
         """掐掉某个槽位放出来的全部声部。两个出口都掐。
 
         「条件停止键」和「连击时停掉上一个」都走这里：声音是按槽位认的，
         不管它是快捷键按的、轮盘点响的，还是长按连发出来的。
         fade_ms 默认跟着「停止淡出」的设置走；连击打断会显式传 12ms ——
         那是"腾地方给下一声"，淡太久会糊成一片。
+        release_mic=False：连击打断那种"腾地方"不要松自动开麦的键，
+        下一声马上要接着放，松了又按反而多一次开合。
         """
         fade = self._stop_fade_ms() if fade_ms is None else float(fade_ms)
         n = 0
         for mix in self._mixers_all():
             n += mix.stop_slot(idx, fade)
+        if release_mic:
+            self._auto_mic_stop()
         return n
 
     def stop_named(self, name: str, fade_ms: float | None = None) -> int:
@@ -3540,6 +3605,7 @@ class AudioEngine(QObject):
         if idx < 0:
             idx = self._global_slots.get(name, -1)
         if idx < 0:
+            self._auto_mic_stop()
             return 0
         return self.stop_slot(idx, fade_ms)
 
@@ -4994,6 +5060,8 @@ class InputPoller(QObject):
         # 当前轮盘（主热键呼出的那套）必须保持不变，否则按一次 B 的键，
         # 主热键以后就只出 B 了，用户想回 A 还得再手动切回来。
         self.on_preview_wheel: object = None
+        # 自动开麦（v0.9.4）：主程序接上 AutoMic；None = 没启用
+        self.auto_mic = None
         self.hotkey_name = norm_spec(cfg["hotkey"]) or "y"
         self.vk = vk_of(self.hotkey_name)
         # ---- 每套轮盘的专属呼出键（v0.9.3）----
@@ -5154,6 +5222,12 @@ class InputPoller(QObject):
             if (now - self._sw_at) * 1000.0 >= float(self.cfg["hold_ms"]):
                 if self.wheel.active:
                     self.wheel.hide_wheel()   # 主轮盘开着就先关掉，一次只显示一个
+                    am = getattr(self, "auto_mic", None)
+                    if am is not None:
+                        try:
+                            am.cancel_prehold()
+                        except Exception:
+                            pass
                 sw.show_wheel()
         elif not down and self._sw_prev and sw.active:
             wid = sw.commit()
@@ -5308,8 +5382,13 @@ class InputPoller(QObject):
             elif p in MOUSE_KEYS and raw_ok:
                 if not raw.button_down(p):
                     return False
-            elif not is_down(vk_of(p)):
-                return False
+            else:
+                vk = vk_of(p)
+                am = getattr(self, "auto_mic", None)
+                if am is not None and am.owns_vk(vk):
+                    return False      # 这是本程序给自动开麦模拟按住的键，不算用户输入
+                if not is_down(vk):
+                    return False
         return True
 
     def _cancel_gamepad(self) -> None:
@@ -5332,6 +5411,12 @@ class InputPoller(QObject):
             self._held_to_wheel = True
             if self.wheel.active:
                 self.wheel.hide_wheel()
+                am = getattr(self, "auto_mic", None)
+                if am is not None:
+                    try:
+                        am.cancel_prehold()
+                    except Exception:
+                        pass
         if uses_pad(self.cfg.get("switch_key", "")):
             self._sw_prev = False
             if self.switcher is not None and self.switcher.active:
@@ -5720,6 +5805,12 @@ class InputPoller(QObject):
             # 这里每帧会直接 return，不收的话轮盘会一直挂在屏幕上下不来。
             if self.wheel.active:
                 self.wheel.hide_wheel()
+                am = getattr(self, "auto_mic", None)
+                if am is not None:
+                    try:
+                        am.cancel_prehold()
+                    except Exception:
+                        pass
                 self._held_to_wheel = True
             self._release_wheel_hotkey(force=True)
             return
@@ -5740,6 +5831,13 @@ class InputPoller(QObject):
                     _log("[tick] 触发轮盘")
                 self.wheel.show_wheel()
                 self._held_to_wheel = True
+                # 自动开麦：选了「呼出轮盘就提前按住」的话，弹盘这一刻先把麦按住
+                am = getattr(self, "auto_mic", None)
+                if am is not None and self.wheel.active:
+                    try:
+                        am.prehold()
+                    except Exception as exc:
+                        _log(f"[voice] 提前按住失败: {exc}")
         elif not down and self._prev:
             if self.wheel.active:
                 self._held_to_wheel = True
@@ -5782,6 +5880,13 @@ class InputPoller(QObject):
             if DEBUG:
                 _log("[wheel] 鼠标键取消呼出")
             self.wheel.hide_wheel()
+            # 自动开麦：只是提前按住、还没出声就被取消 → 马上松开
+            am = getattr(self, "auto_mic", None)
+            if am is not None:
+                try:
+                    am.cancel_prehold()
+                except Exception as exc:
+                    _log(f"[voice] 取消提前按住失败: {exc}")
             self._held_to_wheel = True    # 松手时别再走"轻按动作"
             self._canceled = True         # 松手前不再弹出来
 
@@ -5896,6 +6001,18 @@ def main() -> int:
     switcher = WheelSwitchController(cfg, scfg, raw)
     poller = InputPoller(cfg, wheel, audio, switcher)
     poller.paused = lambda: settings_blocks_hotkey(_settings_holder.get("win"))
+
+    # ---- 自动开麦（v0.9.4）：全程序唯一会模拟按键的地方，默认关 ----
+    # 播声音时自动按/松游戏的开麦键；按键注入走 SendInput。
+    # tick 每 25ms 看一次要不要松手（到点 / 开关被改掉 / 程序要退出）。
+    auto_mic = AutoMic(cfg, vk_of, log=_log)
+    audio.auto_mic = auto_mic
+    poller.auto_mic = auto_mic
+    _am_timer = QTimer(app)
+    _am_timer.setInterval(25)
+    _am_timer.timeout.connect(auto_mic.tick)
+    _am_timer.start()
+    app.aboutToQuit.connect(auto_mic.shutdown)
 
     # 用户暂停/恢复：改轮盘中心的提示文案，再在屏幕上闪一下
     pause_toast = PauseToast(cfg)

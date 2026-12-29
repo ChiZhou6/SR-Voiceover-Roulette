@@ -102,7 +102,7 @@ a = Analysis(
     # 显式列出来免得静态分析漏掉
     hiddenimports=[
         "PySide6.QtMultimedia", "PySide6.QtNetwork",
-        "settings_window", "sounds_config", "theme",
+        "settings_window", "sounds_config", "theme", "auto_mic",
     ],
     hookspath=[],
     hooksconfig={},
