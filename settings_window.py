@@ -2007,7 +2007,8 @@ class ComboEditorDialog(QDialog):
         self.spn_rsemi.setDecimals(1)
         self.spn_rsemi.setSuffix(" 半音")
         self.spn_rsemi.setPrefix("随机变调 ±")
-        self.spn_rsemi.setToolTip("每次触发在这一项上随机加减，0 = 不变")
+        self.spn_rsemi.setToolTip("每次触发在这一项上随机加减，0 = 不变\n"
+                                  "避开中间：设 N 就至少偏 N 的一半，不会抽到听不出的微小变化")
         self.spn_rsemi.setMinimumWidth(136)
         det.addWidget(self.spn_rsemi)
 
@@ -2016,7 +2017,8 @@ class ComboEditorDialog(QDialog):
         self.spn_rrate.setSingleStep(5)
         self.spn_rrate.setSuffix(" %")
         self.spn_rrate.setPrefix("随机变速 ±")
-        self.spn_rrate.setToolTip("每次触发在这一项上随机快慢，0 = 不变")
+        self.spn_rrate.setToolTip("每次触发在这一项上随机快慢，0 = 不变\n"
+                                  "避开中间：设 N% 就至少偏 N/2，不会抽到听不出的微小变化")
         self.spn_rrate.setMinimumWidth(136)
         det.addWidget(self.spn_rrate)
 
@@ -2044,14 +2046,17 @@ class ComboEditorDialog(QDialog):
         self.spn_osemi.setPrefix("变调 ")
         self.spn_osemi.setToolTip("全组合一起变调，叠在每项自己的变调上")
         self.spn_osemi.setMinimumWidth(126)
-        self.spn_orrate = self._pct_spin(0, 80, "随机速度 ±", "每次触发整体随机快慢一点，全组合共用同一个值")
+        self.spn_orrate = self._pct_spin(0, 80, "随机速度 ±",
+                                         "每次触发整体随机快慢一点，全组合共用同一个值\n"
+                                         "避开中间：设 N% 就至少偏 N/2，不会抽到听不出的微小变化")
         self.spn_osemi_r = QDoubleSpinBox()
         self.spn_osemi_r.setRange(0.0, 12.0)
         self.spn_osemi_r.setSingleStep(0.5)
         self.spn_osemi_r.setDecimals(1)
         self.spn_osemi_r.setSuffix(" 半音")
         self.spn_osemi_r.setPrefix("随机变调 ±")
-        self.spn_osemi_r.setToolTip("每次触发整体随机变调一点，全组合共用同一个值")
+        self.spn_osemi_r.setToolTip("每次触发整体随机变调一点，全组合共用同一个值\n"
+                                    "避开中间：设 N 就至少偏 N 的一半，不会抽到听不出的微小变化")
         self.spn_osemi_r.setMinimumWidth(142)
         self.spn_cool = self._plain_spin(0, 60000, 50, " ms", "冷却 ", "触发后这么久之内再按无效，防连按叠成一团")
         self.spn_voices = self._plain_spin(0, 16, 1, " 条", "最多同时 ", "同一条组合最多几条声音一起响，0 = 不限")

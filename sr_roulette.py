@@ -3056,6 +3056,22 @@ class AudioEngine(QObject):
 
     # ---- 组合播放 ----
     @staticmethod
+    def _rand_offset(amp: float) -> float:
+        """随机偏移：避开中间 —— 绝对值落在 [amp/2, amp]，正负各一半概率。
+
+        以前是均匀取 [-amp, amp]，一半概率落在中间那段（|偏移| < amp/2），
+        听起来像"这一遍根本没变"。现在设 4 半音，每次至少偏 2 半音。
+        """
+        try:
+            amp = float(amp)
+        except Exception:
+            return 0.0
+        if amp <= 0:
+            return 0.0
+        mag = random.uniform(amp * 0.5, amp)
+        return mag if random.random() < 0.5 else -mag
+
+    @staticmethod
     def combo_random(cdef) -> tuple[float, float]:
         """本次触发的整体参数：(变调半音, 速度倍率)。
 
@@ -3067,10 +3083,24 @@ class AudioEngine(QObject):
         rs = float(getattr(cdef, "rand_semi", 0.0))
         rr = float(getattr(cdef, "rand_rate", 0.0))
         if rs > 0:
-            semi += random.uniform(-rs, rs)
+            semi += AudioEngine._rand_offset(rs)
         if rr > 0:
-            rate *= 1.0 + random.uniform(-rr, rr)
+            rate *= 1.0 + AudioEngine._rand_offset(rr)
         return semi, max(0.25, min(4.0, rate))
+
+    @staticmethod
+    def combo_item_mix(it, cs: float, cr: float) -> tuple[float, float]:
+        """组合里某一项这次实际用的 (速度, 变调)：整体参数叠在自身参数上，
+        再叠这一项自己的随机抖动（同样避开中间）。"""
+        ir = float(getattr(it, "rate", 1.0)) * cr
+        is_ = float(getattr(it, "semitones", 0.0)) + cs
+        rr = float(getattr(it, "rand_rate", 0.0))
+        rs = float(getattr(it, "rand_semi", 0.0))
+        if rr > 0:
+            ir *= 1.0 + AudioEngine._rand_offset(rr)
+        if rs > 0:
+            is_ += AudioEngine._rand_offset(rs)
+        return ir, is_
 
     def _combo_clip(self, cid: str, i: int, it,
                     rate_abs: float | None = None,
@@ -3219,15 +3249,8 @@ class AudioEngine(QObject):
         durs: dict[int, float] = {}
         for i in order:
             it = items[i]
-            ir = float(getattr(it, "rate", 1.0)) * cr
-            is_ = float(getattr(it, "semitones", 0.0)) + cs
-            # 逐项随机：只抖这一项，别的项不受影响
-            rr = float(getattr(it, "rand_rate", 0.0))
-            rs = float(getattr(it, "rand_semi", 0.0))
-            if rr > 0:
-                ir *= 1.0 + random.uniform(-rr, rr)
-            if rs > 0:
-                is_ += random.uniform(-rs, rs)
+            # 逐项随机：只抖这一项，别的项不受影响（避开中间，见 combo_item_mix）
+            ir, is_ = self.combo_item_mix(it, cs, cr)
             clip = self._combo_clip(cdef.cid, i, it, ir, is_)
             if clip is None:
                 if DEBUG:
