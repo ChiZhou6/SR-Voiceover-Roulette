@@ -450,6 +450,18 @@ QCheckBox#GlobalChk::indicator:checked {{
     border-color: {ACCENT_HEX};
 }}
 
+/* 禁用态要肉眼看得出来：上面把颜色/边框都写死了，不单独写 :disabled，
+   灰掉之后和可用的长得一模一样，用户只会以为「点不动」 */
+QCheckBox:disabled {{ color: #667085; }}
+QCheckBox::indicator:disabled {{ border-color: #2a2f3a; background: #14171d; }}
+QCheckBox#GlobalChk:disabled {{ color: #667085; }}
+QLineEdit:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QComboBox:disabled {{
+    color: #667085;
+    border-color: #23262d;
+}}
+QSlider::handle:horizontal:disabled {{ background: #565d6d; border-color: #3a414f; }}
+QSlider::sub-page:horizontal:disabled {{ background: #3a414f; }}
+
 /* 滚动区、它的 viewport 和里面那层 holder 都必须显式透明，
    否则会露出 Qt 默认的白色底，深色界面上就是一块刺眼的白 */
 QScrollArea {{ background: transparent; border: none; }}
@@ -3769,6 +3781,7 @@ class MicPage(QWidget):
 
         # ---- 自动开麦（v0.9.4）----
         card_am, lay_am = _card("自动开麦（游戏语音）")
+        self._am_title = lay_am.itemAt(0).widget()
         self.chk_automic = QCheckBox("播声音时自动按游戏的开麦键")
         self.chk_automic.setChecked(bool(cfg.get("auto_mic_enabled", False)))
         self.chk_automic.setToolTip(
@@ -3811,6 +3824,7 @@ class MicPage(QWidget):
 
         hint_am = _WrapLabel(
             "开麦键别和音效/轮盘热键用同一个键（程序会把自动按下的键当作没按，免得误触）。\n"
+            "没勾上面的开关时，这里的设置先存着（照常能改），勾上才生效；"
             "「始终开麦」只要把音效送进游戏语音就行，不用勾这里。"
         )
         hint_am.setObjectName("Hint")
@@ -4017,29 +4031,44 @@ class MicPage(QWidget):
 
     # ---- 自动开麦（v0.9.4）----
     def _sync_automic(self) -> None:
-        """没勾「自动开麦」时下面那些控件灰着，免得看不懂为什么改了没效果。"""
+        """开关状态只体现在卡片标题上，下面的控件始终能点。
+
+        以前是没勾开关就把下面全 setEnabled(False)。但深色主题的样式表给
+        控件写死了颜色／边框，灰掉以后看起来跟可用的一模一样 —— 用户只会
+        觉得「这一整块点不动」。现在一直可点：没开时改的值先存进配置，
+        勾上开关才真正生效（AutoMic.active() 看的是开关）。
+        """
         on = bool(self.chk_automic.isChecked())
-        for w in (self.cmb_am_mode, self.key_am, self.am_pre, self.am_tail,
-                  self.chk_am_prepress):
-            w.setEnabled(on)
+        t = getattr(self, "_am_title", None)
+        if t is not None:
+            t.setText("自动开麦（游戏语音）" + ("" if on else "  ·  未开启"))
+            t.setStyleSheet("" if on else "color:#7a8394;")
+
+    def _confirm_automic(self) -> bool:
+        """弹窗确认：这是模拟按键，可能被判为宏。默认停在「取消」。"""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("自动开麦")
+        box.setText("自动开麦会模拟按下 / 松开你在游戏里设置的开麦键。")
+        box.setInformativeText(
+            "部分游戏的反作弊系统可能把模拟按键判定为宏，存在被处罚的风险。\n\n"
+            "确认了解这一点再开启；「始终开麦」模式不需要打开它。"
+        )
+        btn_yes = box.addButton("仍要开启", QMessageBox.YesRole)
+        btn_no = box.addButton("取消", QMessageBox.NoRole)
+        box.setDefaultButton(btn_no)
+        box.setEscapeButton(btn_no)
+        box.exec()
+        return box.clickedButton() is btn_yes
 
     def _on_automic_toggled(self, on: bool) -> None:
         """勾上自动开麦之前先弹窗：这是模拟按键，部分游戏可能判定为宏。"""
-        if on:
-            ret = QMessageBox.warning(
-                self, "自动开麦",
-                "自动开麦会模拟按下/松开你在游戏里设置的开麦键。\n\n"
-                "部分游戏的反作弊系统可能把模拟按键判定为宏，存在被处罚的风险。\n"
-                "请确认你了解这一点再开启。\n\n"
-                "（默认关闭；「始终开麦」模式不需要打开它。）",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
-            )
-            if ret != QMessageBox.Yes:
-                self.chk_automic.blockSignals(True)
-                self.chk_automic.setChecked(False)
-                self.chk_automic.blockSignals(False)
-                self._sync_automic()
-                return
+        if on and not self._confirm_automic():
+            self.chk_automic.blockSignals(True)
+            self.chk_automic.setChecked(False)
+            self.chk_automic.blockSignals(False)
+            self._sync_automic()
+            return
         self._push()
 
     # ---- 写回配置 ----

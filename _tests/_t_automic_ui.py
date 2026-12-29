@@ -3,7 +3,7 @@
 守着几条线：
   · 打开自动开麦必先弹窗提示「可能被判为宏」，点取消就不生效
   · 勾选/方式/键/提前量/尾部/提前按住 都能写进配置，并被 AutoMic 立刻读到
-  · 关掉开关后下面的控件是灰的
+  · 没勾开关时下面的控件也能点（只标「未开启」，不再整块置灰点不动）
 全程离屏、沙箱配置，不碰真实文件，不真的按键。
 跑法：python _tests/_t_automic_ui.py
 """
@@ -78,39 +78,56 @@ def main() -> int:
     check(page.am_pre.slider.value() == 120, "提前量默认 120", str(page.am_pre.slider.value()))
     check(page.am_tail.slider.value() == 200, "尾部默认 200", str(page.am_tail.slider.value()))
     check(page.chk_am_prepress.isChecked() is False, "提前按住默认关")
-    check(not page.cmb_am_mode.isEnabled() and not page.key_am.isEnabled(),
-          "没开开关时下面的控件是灰的")
+    check(page.cmb_am_mode.isEnabled() and page.key_am.isEnabled()
+          and page.am_pre.isEnabled() and page.am_tail.isEnabled()
+          and page.chk_am_prepress.isEnabled(),
+          "没开开关时下面的控件也始终能点（不置灰，想先选键再开也行）")
+    check("未开启" in page._am_title.text(), "没开时标题上标着「未开启」",
+          page._am_title.text())
 
-    print("2. 打开时弹窗警告，点「否」不生效")
+    print("1b. 没开开关时先改着：照常存配置，但 AutoMic 不生效")
+    page.key_am.edit._apply("t")
+    page.am_pre.slider.setValue(150)
+    app.processEvents()
+    check(cfg.get("auto_mic_key") == "t" and int(cfg.get("auto_mic_pre_ms")) == 150,
+          "没开时也能先把开麦键/提前量存好")
+    am0 = AutoMic(cfg, sr.vk_of, injector=FakeInjector())
+    check(am0.active() is False, "没开时 AutoMic 不激活（不会偷偷按键）")
+    page.am_pre.slider.setValue(120)
+
+    print("2. 打开时弹窗警告，点「取消」不生效")
     calls: list[tuple] = []
-    real_warn = QMessageBox.warning
+    real_confirm = sw.MicPage._confirm_automic
 
-    def fake_no(*args, **kwargs):
-        calls.append(args)
-        return QMessageBox.No
+    def fake_no(self):
+        calls.append(("ask",))
+        return False
 
-    def fake_yes(*args, **kwargs):
-        calls.append(args)
-        return QMessageBox.Yes
+    def fake_yes(self):
+        calls.append(("ask",))
+        return True
 
-    QMessageBox.warning = staticmethod(fake_no)
+    sw.MicPage._confirm_automic = fake_no
     page.chk_automic.setChecked(True)
     app.processEvents()
-    check(len(calls) == 1, "勾上就弹了一次警告")
-    msg = str(calls[0][2]) if calls else ""
-    check("宏" in msg and "风险" in msg, "警告里写明「可能被判定为宏」的风险", msg[:30])
-    check(page.chk_automic.isChecked() is False, "点否 → 勾选框被退回")
-    check(cfg.get("auto_mic_enabled") is False, "点否 → 配置仍是 False")
-    check(not page.cmb_am_mode.isEnabled(), "点否 → 控件仍灰着")
+    check(len(calls) == 1, "勾上就弹了一次确认框")
+    import inspect  # noqa: E402
+    _src = inspect.getsource(real_confirm)
+    check("宏" in _src and "风险" in _src, "确认框文案写明「可能被判定为宏」的风险")
+    check("仍要开启" in _src and "取消" in _src, "确认框两个按钮写得清楚（仍要开启/取消）")
+    check(page.chk_automic.isChecked() is False, "点取消 → 勾选框被退回")
+    check(cfg.get("auto_mic_enabled") is False, "点取消 → 配置仍是 False")
+    check("未开启" in page._am_title.text(), "点取消 → 标题仍是「未开启」")
+    check(page.cmb_am_mode.isEnabled(), "点取消 → 下面的控件也能点")
 
-    print("3. 点「是」才生效")
-    QMessageBox.warning = staticmethod(fake_yes)
+    print("3. 点「仍要开启」才生效")
+    sw.MicPage._confirm_automic = fake_yes
     page.chk_automic.setChecked(True)
     app.processEvents()
-    check(len(calls) == 2, "再勾一次又弹了警告（不会记住别再弹）")
+    check(len(calls) == 2, "再勾一次又弹了确认（不会记住别再弹）")
     check(page.chk_automic.isChecked() is True, "保持勾选")
     check(cfg.get("auto_mic_enabled") is True, "cfg 写进 True", str(cfg.get("auto_mic_enabled")))
-    check(page.cmb_am_mode.isEnabled() and page.key_am.isEnabled(), "控件解锁")
+    check("未开启" not in page._am_title.text(), "标题去掉「未开启」", page._am_title.text())
 
     print("4. 各项设置写入配置，AutoMic 立刻读得到")
     page.key_am.edit._apply("t")
@@ -155,16 +172,17 @@ def main() -> int:
           and back.get("auto_mic_prepress") is True,
           "6 个自动开麦字段都存盘并读得回来")
 
-    print("7. 关掉开关不需要警告，控件回到灰色")
+    print("7. 关掉开关不需要警告，标题标回「未开启」")
     n_before = len(calls)
     page.chk_automic.setChecked(False)
     app.processEvents()
-    check(len(calls) == n_before, "取消勾选不弹警告")
+    check(len(calls) == n_before, "取消勾选不弹确认")
     check(cfg.get("auto_mic_enabled") is False, "cfg 变回 False")
-    check(not page.cmb_am_mode.isEnabled() and not page.am_pre.isEnabled(),
-          "关掉后控件再次变灰")
+    check("未开启" in page._am_title.text(), "标题标回「未开启」")
+    check(page.cmb_am_mode.isEnabled() and page.am_pre.isEnabled(),
+          "关掉后控件仍然能点（随时可以先调再开）")
 
-    QMessageBox.warning = real_warn
+    sw.MicPage._confirm_automic = real_confirm
     win.deleteLater()
     app.processEvents()
     shutil.rmtree(tmp, ignore_errors=True)
