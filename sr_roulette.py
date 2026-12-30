@@ -161,7 +161,7 @@ import theme
 from theme import accent, accent_dark, accent_light, set_accent
 
 APP_NAME = "SR Voiceover Roulette"
-APP_VERSION = "v0.9.3"
+APP_VERSION = "v0.9.4"
 
 DEBUG = os.environ.get("SR_DEBUG") == "1"
 
